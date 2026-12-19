@@ -397,7 +397,7 @@ class MainActivity : android.app.Activity() {
             setHintTextColor(muted)
             setTextColor(white)
             textSize = 14f
-            singleLine = true
+            setSingleLine(true)
             background = rounded(panel2, 13)
             setPadding(dp(12), 0, dp(12), 0)
         }
@@ -440,7 +440,7 @@ class MainActivity : android.app.Activity() {
             setHintTextColor(muted)
             setTextColor(white)
             textSize = 14f
-            singleLine = true
+            setSingleLine(true)
             background = rounded(panel2, 13)
             setPadding(dp(12), 0, dp(12), 0)
         }
@@ -623,7 +623,7 @@ class MainActivity : android.app.Activity() {
             setHintTextColor(muted)
             setTextColor(white)
             textSize = 13f
-            singleLine = true
+            setSingleLine(true)
             background = rounded(panel2, 12)
             setPadding(dp(12), 0, dp(12), 0)
             setText(libraryFilter)
