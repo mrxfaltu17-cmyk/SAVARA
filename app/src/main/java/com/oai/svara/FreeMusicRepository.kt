@@ -87,10 +87,12 @@ object FreeMusicRepository {
     }
 
     fun enqueueDownload(context: Context, track: MusicTrack): Long {
-        require(track.uri.startsWith("https://archive.org/")) { "Only verified Archive audio can be downloaded here." }
+        val target = track.downloadUrl.ifBlank { track.uri }
+        require(target.startsWith("https://")) { "This track cannot be downloaded." }
+        require(track.source == "archive" || track.source == "jamendo") { "Downloads are only offered for tracks whose licence allows it." }
         val safeTitle = "${track.artist} - ${track.title}".replace(Regex("[^A-Za-z0-9._ -]"), "_")
-            .trim().take(90).ifBlank { "Svara-${track.archiveIdentifier.takeLast(8)}" }
-        val request = DownloadManager.Request(Uri.parse(track.uri))
+            .trim().take(90).ifBlank { "Svara-${track.id.takeLast(8)}" }
+        val request = DownloadManager.Request(Uri.parse(target))
             .setTitle("$safeTitle.mp3")
             .setDescription("Free-licensed audio • ${track.artist}")
             .setMimeType("audio/mpeg")

@@ -88,6 +88,8 @@ object LibraryStore {
                 put("source", track.source)
                 put("license", track.licenseUrl)
                 put("identifier", track.archiveIdentifier)
+                put("artwork", track.artworkUrl)
+                put("download", track.downloadUrl)
             })
         }
     }.toString()
@@ -106,7 +108,9 @@ object LibraryStore {
                     uri = item.optString("uri"),
                     source = item.optString("source", "local"),
                     licenseUrl = item.optString("license"),
-                    archiveIdentifier = item.optString("identifier")
+                    archiveIdentifier = item.optString("identifier"),
+                    artworkUrl = item.optString("artwork"),
+                    downloadUrl = item.optString("download")
                 ))
             }
         }

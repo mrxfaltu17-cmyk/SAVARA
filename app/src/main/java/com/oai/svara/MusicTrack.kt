@@ -11,9 +11,11 @@ data class MusicTrack(
     val album: String = "",
     val durationMs: Long = 0L,
     val uri: String = "",
-    val source: String = "local", // local | archive
+    val source: String = "local", // local | archive | audius | jamendo
     val licenseUrl: String = "",
-    val archiveIdentifier: String = ""
+    val archiveIdentifier: String = "",
+    val artworkUrl: String = "",
+    val downloadUrl: String = ""
 ) {
     fun toMediaItem(): MediaItem {
         val metadata = MediaMetadata.Builder()

@@ -55,13 +55,15 @@ class MainActivity : android.app.Activity() {
     private var currentTab = Tab.DISCOVER
     private var localTracks: List<MusicTrack> = emptyList()
     private var discoverResults: List<MusicTrack> = emptyList()
-    private var discoverMessage = "Search for an artist, style or title to find free-licensed music."
+    private var discoverMessage = "Loading trending music…"
     private var selectedPlaylist: String? = null
     private var showFavourites = false
     private var libraryFilter = ""
     private var shuffleOn = false
     private var repeatMode = Player.REPEAT_MODE_OFF
     private var pendingDownload: MusicTrack? = null
+    private var homeStarted = false
+    private val imageCache = object : android.util.LruCache<String, android.graphics.Bitmap>(60) {}
 
     private lateinit var root: LinearLayout
     private lateinit var contentHost: FrameLayout
@@ -151,7 +153,7 @@ class MainActivity : android.app.Activity() {
             setPadding(0, dp(2), 0, 0)
         })
         row.addView(titleBox, LinearLayout.LayoutParams(0, -2, 1f))
-        val badge = text("MUSIC HUB", 10, accent, true).apply {
+        val badge = text("FREE MUSIC", 10, accent, true).apply {
             setPadding(dp(11), dp(7), dp(11), dp(7))
             background = rounded(0xFF183326.toInt(), 30)
         }
@@ -388,12 +390,13 @@ class MainActivity : android.app.Activity() {
     private fun buildDiscoverView(): View {
         val page = pageContainer()
         page.addView(text("Find your next favourite", 21, white, true))
-        page.addView(text("Stream and download music that is openly licensed or public domain.", 12, muted).apply {
+        page.addView(text("Stream millions of free tracks from Audius, Jamendo and the Internet Archive. Download the ones whose licence allows it.", 12, muted).apply {
             setPadding(0, dp(5), 0, dp(13))
         })
+        if (!homeStarted) { homeStarted = true; loadHome() }
         val searchRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         val input = EditText(this).apply {
-            hint = "Try piano, jazz, ambient…"
+            hint = "Search songs, artists, genres…"
             setHintTextColor(muted)
             setTextColor(white)
             textSize = 14f
@@ -405,8 +408,10 @@ class MainActivity : android.app.Activity() {
         searchRow.addView(smallButton("SEARCH", true) { searchFreeMusic(input.text.toString()) },
             LinearLayout.LayoutParams(dp(95), dp(48)).apply { marginStart = dp(8) })
         page.addView(searchRow)
-        page.addView(text("Only selected licences are shown: CC BY, CC BY-SA, CC0 and Public Domain Mark.", 10, muted).apply {
-            setPadding(dp(2), dp(8), dp(2), dp(10))
+        val keyState = if (Settings.jamendoKey(this).isBlank()) "Jamendo is OFF - tap to add your free key" else "Jamendo key saved - tap to change"
+        page.addView(text(keyState, 10, accent, true).apply {
+            setPadding(dp(2), dp(10), dp(2), dp(10))
+            setOnClickListener { showJamendoKeyDialog() }
         })
 
         if (discoverMessage.isNotBlank()) {
@@ -574,33 +579,99 @@ class MainActivity : android.app.Activity() {
         }
     }
 
+    private fun loadHome() {
+        Thread {
+            val key = Settings.jamendoKey(this)
+            val lists = runSources(
+                { AudiusCatalog.trending() },
+                { if (key.isNotBlank()) JamendoCatalog.popular(key) else emptyList() }
+            )
+            mainHandler.post {
+                discoverResults = lists.first
+                discoverMessage = if (lists.first.isEmpty()) (lists.second.ifBlank { "Nothing to show yet. Check your internet connection." })
+                else "Trending now. Search above for anything else."
+                if (currentTab == Tab.DISCOVER) renderContent()
+            }
+        }.start()
+    }
+
+    /** Runs the given loaders in parallel; returns interleaved tracks and a combined error note. */
+    private fun runSources(vararg loaders: () -> List<MusicTrack>): Pair<List<MusicTrack>, String> {
+        val pool = Executors.newFixedThreadPool(loaders.size)
+        val futures = loaders.map { l -> pool.submit<List<MusicTrack>> { l() } }
+        val lists = mutableListOf<List<MusicTrack>>()
+        var error = ""
+        futures.forEach { f ->
+            try { lists.add(f.get()) } catch (e: Exception) { error = e.cause?.message ?: e.message ?: "A source failed" }
+        }
+        pool.shutdown()
+        val merged = ArrayList<MusicTrack>()
+        var n = 0
+        while (lists.any { n < it.size }) { lists.forEach { if (n < it.size) merged.add(it[n]) }; n++ }
+        return merged.distinctBy { it.id } to (if (merged.isEmpty() && error.isNotBlank()) "Could not load music: $error" else "")
+    }
+
     private fun searchFreeMusic(query: String) {
         if (query.isBlank()) {
             toast("Enter a song title, artist or style.")
             return
         }
-        discoverMessage = "Searching the free-licensed catalogue…"
+        discoverMessage = "Searching…"
         discoverResults = emptyList()
         renderContent()
-        io.execute {
-            try {
-                val results = FreeMusicRepository.search(query)
-                mainHandler.post {
-                    discoverResults = results
-                    discoverMessage = if (results.isEmpty()) {
-                        "No matching tracks with a supported licence were found. Try a broader search."
-                    } else {
-                        "${results.size} free-licensed results. Check the licence and attribution on each track."
-                    }
-                    renderContent()
+        Thread {
+            val key = Settings.jamendoKey(this)
+            val result = runSources(
+                { AudiusCatalog.search(query.trim()) },
+                { if (key.isNotBlank()) JamendoCatalog.search(key, query.trim()) else emptyList() },
+                { FreeMusicRepository.search(query) }
+            )
+            mainHandler.post {
+                discoverResults = result.first
+                discoverMessage = when {
+                    result.first.isNotEmpty() -> "${result.first.size} results. Tap a source line for licence details."
+                    result.second.isNotBlank() -> result.second
+                    else -> "No tracks found. Try a broader search."
                 }
-            } catch (exception: Exception) {
-                mainHandler.post {
-                    discoverResults = emptyList()
-                    discoverMessage = exception.message ?: "Search failed. Check your internet connection and try again."
-                    renderContent()
-                }
+                renderContent()
             }
+        }.start()
+    }
+
+    private fun showJamendoKeyDialog() {
+        val input = EditText(this).apply {
+            hint = "Jamendo client id"
+            setText(Settings.jamendoKey(this@MainActivity))
+            setSingleLine(true)
+            setPadding(dp(20), dp(12), dp(20), dp(12))
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Jamendo key")
+            .setMessage("Jamendo has hundreds of thousands of free tracks with downloads, but needs a free key. Register at devportal.jamendo.com, create an app, and paste its Client ID here.")
+            .setView(input)
+            .setPositiveButton("SAVE") { _, _ ->
+                Settings.setJamendoKey(this, input.text.toString())
+                homeStarted = false
+                discoverMessage = "Loading trending music…"
+                renderContent()
+            }
+            .setNeutralButton("GET KEY") { _, _ ->
+                runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://devportal.jamendo.com"))) }
+            }
+            .setNegativeButton("CANCEL", null)
+            .show()
+    }
+
+    private fun loadArtwork(url: String, view: android.widget.ImageView) {
+        if (url.isBlank()) return
+        imageCache.get(url)?.let { view.setImageBitmap(it); return }
+        view.tag = url
+        io.execute {
+            val bmp = runCatching {
+                java.net.URL(url).openStream().use { android.graphics.BitmapFactory.decodeStream(it) }
+            }.getOrNull() ?: return@execute
+            imageCache.put(url, bmp)
+            mainHandler.post { if (view.tag == url) view.setImageBitmap(bmp) }
         }
     }
 
@@ -768,19 +839,34 @@ class MainActivity : android.app.Activity() {
             background = rounded(panel, 15)
             setPadding(dp(12), dp(11), dp(12), dp(10))
         }
-        card.addView(text(track.title, 14, white, true))
-        card.addView(text(track.artist.ifBlank { "Unknown artist" }, 11, muted).apply {
+        val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val art = android.widget.ImageView(this).apply {
+            scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
+            background = rounded(panel2, 8)
+            clipToOutline = true
+        }
+        if (track.artworkUrl.isNotBlank()) {
+            top.addView(art, LinearLayout.LayoutParams(dp(56), dp(56)).apply { marginEnd = dp(12) })
+            loadArtwork(track.artworkUrl, art)
+        }
+        val textCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        top.addView(textCol, LinearLayout.LayoutParams(0, -2, 1f))
+        card.addView(top)
+        textCol.addView(text(track.title, 14, white, true).apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END })
+        textCol.addView(text(track.artist.ifBlank { "Unknown artist" }, 11, muted).apply {
             setPadding(0, dp(3), 0, dp(2))
         })
         val meta = when {
+            track.source == "audius" -> "AUDIUS · STREAM ONLY · TAP FOR SOURCE"
+            track.source == "jamendo" -> "JAMENDO · ${licenseLabel(track.licenseUrl)} · TAP FOR SOURCE"
             track.source == "archive" -> "FREE-LICENSED · ${licenseLabel(track.licenseUrl)} · TAP FOR SOURCE"
             track.album.isNotBlank() -> track.album
             else -> "ON THIS DEVICE"
         }
         card.addView(text(meta, 9, accent, true).apply {
             letterSpacing = 0.04f
-            setPadding(0, dp(2), 0, dp(8))
-            if (track.source == "archive") setOnClickListener { showSourceInfo(track) }
+            setPadding(0, dp(8), 0, dp(8))
+            if (track.source != "local") setOnClickListener { showSourceInfo(track) }
         })
         val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         actions.addView(smallButton("▶ PLAY", true) { playTrack(track) }, LinearLayout.LayoutParams(0, dp(37), 1f))
@@ -791,7 +877,7 @@ class MainActivity : android.app.Activity() {
         }, LinearLayout.LayoutParams(dp(43), dp(37)).apply { marginStart = dp(5) })
         actions.addView(smallButton("+", false) { showPlaylistPicker(track) },
             LinearLayout.LayoutParams(dp(43), dp(37)).apply { marginStart = dp(5) })
-        if (allowDownload && track.source == "archive") {
+        if (allowDownload && (track.source == "archive" || track.downloadUrl.isNotBlank())) {
             actions.addView(smallButton("↓", false) { downloadTrack(track) },
                 LinearLayout.LayoutParams(dp(43), dp(37)).apply { marginStart = dp(5) })
         }
@@ -876,7 +962,7 @@ class MainActivity : android.app.Activity() {
         toast("Preparing download…")
         io.execute {
             try {
-                val resolved = FreeMusicRepository.resolveMp3(track)
+                val resolved = if (track.source == "archive") FreeMusicRepository.resolveMp3(track) else track
                 val id = FreeMusicRepository.enqueueDownload(this, resolved)
                 mainHandler.post { toast("Download started. Saved to Music/Svara when complete.") }
             } catch (exception: Exception) {
@@ -886,18 +972,24 @@ class MainActivity : android.app.Activity() {
     }
 
     private fun showSourceInfo(track: MusicTrack) {
-        val sourceUrl = "https://archive.org/details/${track.archiveIdentifier}"
+        val sourceUrl = when (track.source) {
+            "jamendo" -> "https://www.jamendo.com/track/${track.id.removePrefix("jm:")}"
+            "audius" -> "https://audius.co/search/${Uri.encode(track.title)}"
+            else -> "https://archive.org/details/${track.archiveIdentifier}"
+        }
         AlertDialog.Builder(this)
             .setTitle(track.title)
             .setMessage(
                 "Creator / artist: ${track.artist}\n\n" +
-                    "Licence: ${licenseLabel(track.licenseUrl)}\n${track.licenseUrl}\n\n" +
+                    "Licence: ${if (track.licenseUrl.isBlank()) "Set by the artist on ${track.source.replaceFirstChar { it.uppercase() }} (streaming only)" else licenseLabel(track.licenseUrl)}\n${track.licenseUrl}\n\n" +
                     "Original item: $sourceUrl\n\n" +
                     "Check the original item for full attribution and licence conditions before sharing or reusing the file."
             )
-            .setNeutralButton("OPEN LICENCE") { _, _ ->
-                runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(track.licenseUrl))) }
-                    .onFailure { toast("No browser is available to open the licence.") }
+            .apply {
+                if (track.licenseUrl.isNotBlank()) setNeutralButton("OPEN LICENCE") { _, _ ->
+                    runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(track.licenseUrl))) }
+                        .onFailure { toast("No browser is available to open the licence.") }
+                }
             }
             .setPositiveButton("OPEN SOURCE") { _, _ ->
                 runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(sourceUrl))) }
@@ -989,8 +1081,8 @@ class MainActivity : android.app.Activity() {
     private fun licenseLabel(url: String): String = when {
         url.contains("publicdomain/zero") -> "CC0"
         url.contains("publicdomain/mark") -> "PUBLIC DOMAIN"
-        url.contains("by-sa") -> "CC BY-SA"
-        url.contains("/by/") -> "CC BY"
+        Regex("creativecommons.org/licenses/([a-z-]+)/").find(url) != null ->
+            "CC " + Regex("creativecommons.org/licenses/([a-z-]+)/").find(url)!!.groupValues[1].uppercase()
         else -> "OPEN LICENCE"
     }
 
